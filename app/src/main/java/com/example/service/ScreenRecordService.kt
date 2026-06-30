@@ -36,6 +36,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,6 +60,7 @@ class ScreenRecordService : Service() {
     private var loopJob: Job? = null
     private var isRecordingActive = false
     private var currentOutputFile: File? = null
+    private val isSyncing = java.util.concurrent.atomic.AtomicBoolean(false)
 
     // Projection metrics
     private var projectionResultCode = 0
@@ -279,7 +282,7 @@ class ScreenRecordService : Service() {
         mediaRecorder = recorder
     }
 
-    private fun stopRecordingStep() {
+    private suspend fun stopRecordingStep() {
         val file = currentOutputFile
         currentOutputFile = null
         currentRecordingFile.value = null
@@ -327,7 +330,7 @@ class ScreenRecordService : Service() {
         }
 
         // Save to database
-        serviceScope.launch {
+        withContext(Dispatchers.IO) {
             val record = RecordingEntity(
                 filePath = file.absolutePath,
                 fileName = file.name,
@@ -349,74 +352,84 @@ class ScreenRecordService : Service() {
         }
         isInternetAvailable.value = true
 
+        if (!isSyncing.compareAndSet(false, true)) {
+            Log.d(TAG, "Upload already in progress. Skipping duplicate run.")
+            return
+        }
+
         serviceScope.launch {
-            val pending = db.recordingDao().getPendingRecordings()
-            if (pending.isEmpty()) return@launch
+            try {
+                val pending = db.recordingDao().getPendingRecordings()
+                if (pending.isEmpty()) return@launch
 
-            Log.d(TAG, "Found ${pending.size} pending recordings to send via email.")
-            logActivity("Syncing Started", "Sending ${pending.size} pending recordings via SMTP.")
+                Log.d(TAG, "Found ${pending.size} pending recordings to send via email.")
+                logActivity("Syncing Started", "Sending ${pending.size} pending recordings via SMTP.")
 
-            for (recording in pending) {
-                val file = File(recording.filePath)
-                if (!file.exists()) {
-                    Log.e(TAG, "Recording file does not exist on disk: ${recording.filePath}")
-                    db.recordingDao().delete(recording)
-                    continue
-                }
-
-                if (!settings.isSmtpConfigured()) {
-                    Log.w(TAG, "SMTP is not configured. Cannot send email.")
-                    db.recordingDao().updateStatus(recording.id, "FAILED", "SMTP Settings not configured.")
-                    logActivity("Sync Blocked", "SMTP credentials missing. Configure settings to deliver ${recording.fileName}.")
-                    break
-                }
-
-                updateNotification("Sending: ${recording.fileName}")
-                logActivity("Sending Mail", "Uploading ${recording.fileName} to ${settings.receiverEmail}")
-
-                val subject = "Loop Recorder: Capture ${recording.fileName}"
-                val body = """
-                    Hi,
-                    
-                    Here is your automated continuous screen recording.
-                    
-                    File Info:
-                    - Name: ${recording.fileName}
-                    - Capture Date: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(recording.createdAt))}
-                    - File Size: ${formatBytes(recording.sizeBytes)}
-                    - Capture Duration: ${settings.intervalMinutes} minutes
-                    - Delivery Timestamp: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}
-                    
-                    Best regards,
-                    Loop Recorder App
-                """.trimIndent()
-
-                val result = EmailSender.sendEmailWithAttachment(
-                    context = this@ScreenRecordService,
-                    settings = settings,
-                    subject = subject,
-                    body = body,
-                    attachmentFile = file
-                )
-
-                if (result.isSuccess) {
-                    Log.d(TAG, "Email sent successfully for ${recording.fileName}. Deleting local file.")
-                    logActivity("Mail Delivered", "Successfully sent ${recording.fileName}. Disk space cleared.")
-                    
-                    // Auto-delete on successful send!
-                    if (file.exists()) {
-                        file.delete()
+                for (recording in pending) {
+                    val file = File(recording.filePath)
+                    if (!file.exists()) {
+                        Log.e(TAG, "Recording file does not exist on disk: ${recording.filePath}")
+                        db.recordingDao().delete(recording)
+                        continue
                     }
-                    db.recordingDao().delete(recording)
-                } else {
-                    val errorMsg = result.exceptionOrNull()?.message ?: "Unknown SMTP error"
-                    Log.e(TAG, "Failed to send email for ${recording.fileName}: $errorMsg")
-                    logActivity("Delivery Failed", "Failed to send ${recording.fileName}: $errorMsg")
-                    db.recordingDao().updateStatus(recording.id, "FAILED", errorMsg)
-                }
-            }
 
-            updateNotification("Active recording loop running.")
+                    if (!settings.isSmtpConfigured()) {
+                        Log.w(TAG, "SMTP is not configured. Cannot send email.")
+                        db.recordingDao().updateStatus(recording.id, "FAILED", "SMTP Settings not configured.")
+                        logActivity("Sync Blocked", "SMTP credentials missing. Configure settings to deliver ${recording.fileName}.")
+                        break
+                    }
+
+                    updateNotification("Sending: ${recording.fileName}")
+                    val recipientMail = settings.senderEmail.ifEmpty { settings.smtpUser }
+                    logActivity("Sending Mail", "Uploading ${recording.fileName} to $recipientMail")
+
+                    val subject = "Loop Recorder: Capture ${recording.fileName}"
+                    val body = """
+                        Hi,
+                        
+                        Here is your automated continuous screen recording.
+                        
+                        File Info:
+                        - Name: ${recording.fileName}
+                        - Capture Date: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date(recording.createdAt))}
+                        - File Size: ${formatBytes(recording.sizeBytes)}
+                        - Capture Duration: ${settings.intervalMinutes} minutes
+                        - Delivery Timestamp: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())}
+                        
+                        Best regards,
+                        Loop Recorder App
+                    """.trimIndent()
+
+                    val result = EmailSender.sendEmailWithAttachment(
+                        context = this@ScreenRecordService,
+                        settings = settings,
+                        subject = subject,
+                        body = body,
+                        attachmentFile = file
+                    )
+
+                    if (result.isSuccess) {
+                        Log.d(TAG, "Email sent successfully for ${recording.fileName}. Deleting local file.")
+                        logActivity("Mail Delivered", "Successfully sent ${recording.fileName}. Disk space cleared.")
+                        
+                        // Auto-delete on successful send!
+                        if (file.exists()) {
+                            file.delete()
+                        }
+                        db.recordingDao().delete(recording)
+                    } else {
+                        val errorMsg = result.exceptionOrNull()?.message ?: "Unknown SMTP error"
+                        Log.e(TAG, "Failed to send email for ${recording.fileName}: $errorMsg")
+                        logActivity("Delivery Failed", "Failed to send ${recording.fileName}: $errorMsg")
+                        db.recordingDao().updateStatus(recording.id, "FAILED", errorMsg)
+                    }
+                }
+
+                updateNotification("Active recording loop running.")
+            } finally {
+                isSyncing.set(false)
+            }
         }
     }
 
@@ -431,7 +444,9 @@ class ScreenRecordService : Service() {
         loopJob?.cancel()
 
         try {
-            stopRecordingStep()
+            runBlocking {
+                stopRecordingStep()
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error during session stop: ${e.message}")
         }

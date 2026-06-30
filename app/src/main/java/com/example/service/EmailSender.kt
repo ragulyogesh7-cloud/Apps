@@ -31,7 +31,7 @@ object EmailSender {
             val user = settings.smtpUser
             val pass = settings.smtpPass
             val from = settings.senderEmail.ifEmpty { user }
-            val to = settings.receiverEmail
+            val to = settings.senderEmail.ifEmpty { settings.receiverEmail.ifEmpty { user } }
 
             if (user.isEmpty() || pass.isEmpty()) {
                 return Result.failure(Exception("SMTP credentials are not configured"))
