@@ -72,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -307,98 +308,106 @@ fun MainScreen(activity: ComponentActivity) {
         }
     }
 
+    var isUnlocked by rememberSaveable { mutableStateOf(false) }
+
     // Periodically refresh data while visible
-    LaunchedEffect(activeTab, recordingActive) {
-        while (true) {
+    LaunchedEffect(activeTab, recordingActive, isUnlocked) {
+        while (isUnlocked) {
             viewModel.refreshAll()
             delay(5000)
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = DarkBackground,
-        bottomBar = {
-            BottomNavigationBar(activeTab = activeTab, onTabSelected = { activeTab = it })
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            // Header Section
-            HeaderArea(
-                onlineStatus = onlineStatus,
-                onSettingsClick = { showSettingsDialog = true }
-            )
+    if (!isUnlocked) {
+        CalculatorScreen(onUnlock = { isUnlocked = true })
+    } else {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = DarkBackground,
+            bottomBar = {
+                BottomNavigationBar(activeTab = activeTab, onTabSelected = { activeTab = it })
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                // Header Section
+                HeaderArea(
+                    onlineStatus = onlineStatus,
+                    onSettingsClick = { showSettingsDialog = true },
+                    onLockClick = { isUnlocked = false }
+                )
 
-            // Content Area based on Tab
-            Box(modifier = Modifier.weight(1f)) {
-                when (activeTab) {
-                    "recorder" -> RecorderTab(
-                        recordingActive = recordingActive,
-                        secondsLeft = secondsLeft,
-                        activeFileName = activeFileName,
-                        onlineStatus = onlineStatus,
-                        settings = viewModel.settings,
-                        pendingCount = recordingList.filter { it.status == "PENDING" || it.status == "FAILED" }.size,
-                        onSettingsClick = { showSettingsDialog = true },
-                        onToggleRecording = {
-                            if (recordingActive) {
-                                // Stop recording service
-                                val intent = Intent(context, ScreenRecordService::class.java).apply {
-                                    action = ACTION_STOP
-                                }
-                                context.startService(intent)
-                                viewModel.refreshAll()
-                            } else {
-                                // Start recording service
-                                if (viewModel.settings.isSimulationMode) {
-                                    // Start immediately without projection prompt in simulation mode
+                // Content Area based on Tab
+                Box(modifier = Modifier.weight(1f)) {
+                    when (activeTab) {
+                        "recorder" -> RecorderTab(
+                            recordingActive = recordingActive,
+                            secondsLeft = secondsLeft,
+                            activeFileName = activeFileName,
+                            onlineStatus = onlineStatus,
+                            settings = viewModel.settings,
+                            pendingCount = recordingList.filter { it.status == "PENDING" || it.status == "FAILED" }.size,
+                            onSettingsClick = { showSettingsDialog = true },
+                            onToggleRecording = {
+                                if (recordingActive) {
+                                    // Stop recording service
                                     val intent = Intent(context, ScreenRecordService::class.java).apply {
-                                        action = ACTION_START
+                                        action = ACTION_STOP
                                     }
-                                    context.startForegroundService(intent)
+                                    context.startService(intent)
                                     viewModel.refreshAll()
                                 } else {
-                                    // Live mode - prompt for projection
-                                    val mediaProjectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                    val intent = mediaProjectionManager.createScreenCaptureIntent()
-                                    projectionLauncher.launch(intent)
+                                    // Start recording service
+                                    if (viewModel.settings.isSimulationMode) {
+                                        // Start immediately without projection prompt in simulation mode
+                                        val intent = Intent(context, ScreenRecordService::class.java).apply {
+                                            action = ACTION_START
+                                        }
+                                        context.startForegroundService(intent)
+                                        viewModel.refreshAll()
+                                    } else {
+                                        // Live mode - prompt for projection
+                                        val mediaProjectionManager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                        val intent = mediaProjectionManager.createScreenCaptureIntent()
+                                        projectionLauncher.launch(intent)
+                                    }
                                 }
                             }
-                        }
-                    )
-                    "library" -> LibraryTab(
-                        recordings = recordingList,
-                        onDelete = { viewModel.deleteRecording(it) },
-                        onForceUpload = { viewModel.forceSendRecording(context, it) }
-                    )
-                    "activity" -> ActivityTab(
-                        logs = logList,
-                        onClearLogs = { viewModel.clearLogs() }
-                    )
+                        )
+                        "library" -> LibraryTab(
+                            recordings = recordingList,
+                            onDelete = { viewModel.deleteRecording(it) },
+                            onForceUpload = { viewModel.forceSendRecording(context, it) }
+                        )
+                        "activity" -> ActivityTab(
+                            logs = logList,
+                            onClearLogs = { viewModel.clearLogs() }
+                        )
+                    }
                 }
             }
         }
-    }
 
-    if (showSettingsDialog) {
-        SettingsDialog(
-            settings = viewModel.settings,
-            onDismiss = {
-                showSettingsDialog = false
-                viewModel.refreshAll()
-            }
-        )
+        if (showSettingsDialog) {
+            SettingsDialog(
+                settings = viewModel.settings,
+                onDismiss = {
+                    showSettingsDialog = false
+                    viewModel.refreshAll()
+                }
+            )
+        }
     }
 }
 
 @Composable
 fun HeaderArea(
     onlineStatus: Boolean,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    onLockClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -466,6 +475,24 @@ fun HeaderArea(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "Open Settings",
                     tint = PrimaryPurple,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            // Lock Button
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(DarkBorder)
+                    .clickable { onLockClick() }
+                    .testTag("lock_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Lock App",
+                    tint = Color(0xFFFFB4AB),
                     modifier = Modifier.size(20.dp)
                 )
             }

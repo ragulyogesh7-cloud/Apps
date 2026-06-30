@@ -1,6 +1,6 @@
 {
-  "name": "Loop Recorder",
-  "description": "Continuous screen recorder that captures screen in intervals and delivers recordings to email with robust offline caching.",
+  "name": "Calculator",
+  "description": "A fully functional calculator on the frontend that reveals a secure, loop-recording secret vault screen capture system upon entering a secret code.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
