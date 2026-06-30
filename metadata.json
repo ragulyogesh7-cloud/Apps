@@ -1,0 +1,6 @@
+{
+  "name": "Loop Recorder",
+  "description": "Continuous screen recorder that captures screen in intervals and delivers recordings to email with robust offline caching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
